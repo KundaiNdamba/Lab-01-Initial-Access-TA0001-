@@ -104,3 +104,67 @@ DeviceProcessEvents
 - Status set to **Closed**, severity confirmed as Informational
 
 ---
+
+## Scenario B: Valid account abuse via sign-in pattern (T1078.004)
+
+*Status: planned / not yet executed in this environment — steps below are the intended procedure.*
+
+**1. Generate the activity.** From an InPrivate browser window, attempt sign-in to the Microsoft 365 sign-in page as the test account with an incorrect password 6–7 times, then sign in successfully — ideally from a different IP (VPN or mobile hotspot) for realism. Manual only; no credential-stuffing tools against Entra ID.
+
+**2. Confirm log ingestion:**
+
+```kql
+SigninLogs
+| where TimeGenerated > ago(1h)
+| where UserPrincipalName =~ "lab.victim@yourtenant.onmicrosoft.com"
+| project TimeGenerated, UserPrincipalName, ResultType, ResultDescription,
+          IPAddress, Location, AppDisplayName, ClientAppUsed
+| order by TimeGenerated desc
+```
+
+**3. Detection logic** — multiple failures followed by a success from the same IP:
+
+```kql
+let lookback = 1h;
+let failThreshold = 5;
+let fails = SigninLogs
+    | where TimeGenerated > ago(lookback)
+    | where ResultType == "50126"
+    | summarize FailCount = count(), LastFail = max(TimeGenerated)
+        by UserPrincipalName, IPAddress
+    | where FailCount >= failThreshold;
+SigninLogs
+| where TimeGenerated > ago(lookback)
+| where ResultType == "0"
+| join kind=inner fails on UserPrincipalName, IPAddress
+| where TimeGenerated > LastFail
+| project TimeGenerated, UserPrincipalName, IPAddress, Location, FailCount, AppDisplayName
+```
+
+**4. Analytics rule:** Scheduled, every 15 minutes, 1-hour lookback. Tactic: Initial Access, Technique T1078.004. Entity mapping: Account (`UserPrincipalName`), IP (`IPAddress`). Alert grouping: one incident per account.
+
+**5. Response.** Work the resulting incident to closure: check other sign-ins for the account, review MFA status, check for new mailbox rules or app consents, revoke sessions / reset password / enforce MFA as needed, classify and close.
+
+---
+
+## Findings
+- Low-severity signature detections (e.g. EICAR) do not always escalate to an alert/incident even when AV correctly identifies and blocks the file — an important distinction between *detection* and *alerting* when setting SOC expectations.
+- Defender's built-in behavioral detection correctly identified and tagged the PowerShell download-and-execute pattern to T1059.001 without any custom logic.
+- Independent KQL hunting and the built-in alert agreed exactly (1 matching event), increasing confidence in both.
+- Scoping and persistence/network checks confirmed the test activity stayed fully contained — no spread, no persistence, no C2.
+
+## False positives and tuning
+Legitimate IT/admin scripting, software deployment tools, and some logon scripts use `-WindowStyle Hidden` or `-ExecutionPolicy Bypass` for benign reasons. In production, this detection rule should be tuned by excluding known-good signed deployment tools (filtering `InitiatingProcessFileName` for RMM/patch-management binaries) and by correlating `AccountName` against a list of expected automation accounts, rather than alerting on the command-line pattern alone.
+
+## Cleanup
+- Deleted `C:\test-MDATP-test\invoice.exe` from the Windows VM
+- Disabled/removed the custom analytics rule created for this lab
+- Reset test account (`test_env`) password
+- Case closed with documented rationale (see Response actions)
+
+## Lessons learned
+Distinguishing "no alert" from "no detection" was the central troubleshooting thread in this lab. Confirming sensor health and raw telemetry first — before assuming a configuration or scope problem — avoided chasing the wrong fix, and is the same first step a real SOC triage would take when a detection doesn't fire as expected.
+
+## Screenshots
+See `/screenshots` — process tree and alert story, alert details with MITRE technique tag, Advanced Hunting query/results, detection rule creation, scoping query results, persistence/network check (0 results), case classification, and case closure with notes.
+
