@@ -1,1 +1,1 @@
-## SCreenshots for the lab walkthrough
+## Screenshots for the lab walkthrough
